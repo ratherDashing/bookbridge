@@ -285,3 +285,33 @@ def test_the_place_playback_stopped_does_not_bend_the_speed():
     reports.append((104, 92119.2, START + 103.9))                    # and paused
     _watch(tracker, reports, 105)
     assert tracker.estimate(START + 105) == Estimate(PAUSED, 92119.2, pytest.approx(1.25, abs=0.005))
+
+
+def _absorb(reports, until, start=0, tracker=None):
+    tracker = tracker or PlaybackTracker(1.25)
+    tracker.marks = 5.0
+    _watch(tracker, reports, until, start)
+    return tracker
+
+
+def test_a_player_known_by_its_marks_is_followed_from_its_first_report_after_a_jump():
+    """2026-12-31 14:23, Absorb: the listener went 38 minutes back and pressed play. The rhythm
+    needs a second report to believe it, 24 s later; that one was the pause, and read as playing."""
+    held = [(0, 93267.34, START - 50000.0)]
+    played = held + [(100, 90995.0, START + 99.8 + ZONE)]
+    tracker = _absorb(played, 110)
+    assert tracker.estimate(START + 110) == Estimate(PLAYING, pytest.approx(90995 + 1.25 * 10.2, abs=0.5), 1.25)
+    paused = played + [(124, 91024.6, START + 123.9 + ZONE)]
+    _watch(tracker, paused, 125, start=111)
+    assert tracker.estimate(START + 125) == Estimate(PAUSED, 91024.6, pytest.approx(1.25, abs=0.02))
+
+
+def test_a_player_known_by_its_marks_reports_between_them_only_to_say_it_stopped():
+    """Paused, played again unannounced and paused once more: the second pause is not a resume."""
+    reports = [(0, 5000.0, START - 0.2), (20, 5025.0, START + 19.8), (27, 5033.4, START + 26.9), (60, 5046.2, START + 59.9)]
+    tracker = _absorb(reports, 61)
+    assert tracker.estimate(START + 61) == Estimate(PAUSED, 5046.2, pytest.approx(1.25, abs=0.02))
+    # The first thing ever seen of it, when that is a regular report made just now, is playing.
+    assert _absorb([(0, 7000.0, START - 0.3)], 3, tracker=PlaybackTracker()).estimate(START + 3).state == PLAYING
+    # One made long ago says nothing about now.
+    assert _absorb([(0, 7000.0, START - 900.0)], 3, tracker=PlaybackTracker()).estimate(START + 3).state == WAITING

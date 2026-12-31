@@ -524,3 +524,21 @@ def test_sentences_of_a_book_that_cannot_be_followed_are_refused_and_a_player_wi
     assert make({1: {"BookOrbitAudio": Player(5.0)}}, Database("linear")).sentences(BOOK, 1, "b.epub", 1) == (
         409, {"status": "unsupported", "reason": "coarse_alignment"})
     assert make({1: {"BookOrbitAudio": Player(5.0)}}).sentences(BOOK, 1, "b.epub", 1)[1]["chapters"] == []
+
+
+def test_absorb_is_known_by_name_and_the_last_speed_is_kept_for_the_next_follow(make):
+    player = Player(1000.0, rate=2.0)
+    sessions = {"sessions": [{"deviceInfo": {"clientName": "BookBridge"}}, {"deviceInfo": {"clientName": "Absorb"}}]}
+    asked = []
+    player.abs_client = SimpleNamespace(
+        get_item_listening_sessions=lambda item_id, items_per_page=100: asked.append(item_id) or sessions)
+    service = make({1: {"ABS": player}})
+    _until(service, 1, lambda b: b["status"] == "playing" and abs(b["rate"] - 2.0) < 0.05)
+    follow = service._follows[(1, BOOK.abs_id)]
+    assert follow.trackers["ABS"].marks == 5.0 and asked == [BOOK.abs_id]
+    follow.wanted_until = 0.0
+    _no_threads_left()
+
+    assert service.follow(BOOK, 1, "b.epub")[0] == 200
+    time.sleep(0.2)
+    assert service._follows[(1, BOOK.abs_id)].trackers["ABS"].rate == pytest.approx(2.0, abs=0.05)
