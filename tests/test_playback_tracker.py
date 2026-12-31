@@ -230,3 +230,58 @@ def test_reports_missed_by_slow_looks_do_not_teach_a_rhythm():
             tracker.observe(994.75 + at, START + at - 5.25, START + at - 1)  # nothing new yet
         tracker.observe(1000.0 + at, START + at, START + at)
         assert at == 0 or tracker.estimate(START + at).state == PLAYING, at
+
+
+def _watch(tracker, reports, until, start=0):
+    """Look once a second at what the service holds; ``reports`` are (second, position, stamp)."""
+    for second in range(start, until + 1):
+        held = [report for report in reports if report[0] <= second]
+        if held:
+            tracker.observe(held[-1][1], held[-1][2], START + second)
+
+
+# Audiobookshelf 3.0.1 with TZ=America/New_York, Absorb 1.16 at 1.25x: every 20 s the phone's
+# session report, stamped by the phone and stored five hours off.
+ZONE = -18000.0
+STEADY = [(second, 93000.0 + 1.25 * second, START + second - 0.4 + ZONE) for second in range(0, 101, 20)]
+
+
+def test_a_service_that_keeps_the_phones_time_in_another_zone_is_followed_all_the_same():
+    tracker = PlaybackTracker()
+    _watch(tracker, STEADY, 100)
+    assert tracker.estimate(START + 110) == Estimate(PLAYING, pytest.approx(93000 + 1.25 * 110.4, abs=1.0), pytest.approx(1.25, abs=0.01))
+    assert tracker.last_report_at == pytest.approx(START + 99.6, abs=0.1)
+
+
+def test_a_pause_stamped_by_the_service_itself_is_not_lost_among_reports_in_another_zone():
+    """2026-12-30 20:49: the pause came by the route Audiobookshelf stamps with its own clock.
+    Five hours from the reports before it, it read as playing on."""
+    tracker = PlaybackTracker()
+    pause = (113, 93000.0 + 1.25 * 102, START + 113.0)
+    _watch(tracker, STEADY + [pause], 115)
+    assert tracker.estimate(START + 115) == Estimate(PAUSED, pause[1], pytest.approx(1.25, abs=0.01))
+    # Play is pressed in silence; the next regular report shows it, and tells no new speed.
+    resumed = (135, pause[1] + 22.0, START + 134.7 + ZONE)
+    _watch(tracker, STEADY + [pause, resumed], 136, start=116)
+    assert tracker.estimate(START + 136) == Estimate(PLAYING, pytest.approx(resumed[1] + 1.25 * 1.3, abs=0.5), pytest.approx(1.25, abs=0.01))
+
+
+def test_a_report_short_of_the_line_before_a_rhythm_is_known_is_a_pause():
+    """The reader started following a minute ago, and the listener stops for a moment."""
+    tracker = PlaybackTracker()
+    reports = [(0, 5000.0, START - 0.2), (20, 5025.0, START + 19.8), (33, 5028.0, START + 32.9)]
+    _watch(tracker, reports, 34)
+    assert tracker.estimate(START + 34).state == PAUSED
+    assert tracker.estimate(START + 34).position == 5028.0
+
+
+def test_the_place_playback_stopped_does_not_bend_the_speed():
+    """2026-12-30 20:29: a pause soon after pressing play. It lies near the line, not on it, and
+    fitted in with the two reports since, 1.25x became 1.13x until the speed was learned again."""
+    tracker = PlaybackTracker()
+    reports = [(second, 92000.0 + 1.25 * second, START + second - 0.3) for second in range(0, 61, 20)]
+    reports.append((67, 92083.0, START + 66.9))                      # paused
+    reports += [(80, 92090.0, START + 79.7), (100, 92115.0, START + 99.7)]  # playing again, unannounced
+    reports.append((104, 92119.2, START + 103.9))                    # and paused
+    _watch(tracker, reports, 105)
+    assert tracker.estimate(START + 105) == Estimate(PAUSED, 92119.2, pytest.approx(1.25, abs=0.005))
