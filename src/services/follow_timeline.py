@@ -32,7 +32,11 @@ logger = logging.getLogger(__name__)
 # A sentence is timed by the aligned words around it. Against a word-by-word map of the
 # same book, anchors within 10 s of each other put 98% of positions within 1 s, within
 # 20 s 80% (96% within 2 s), and further apart 69%: past this, the time is a guess.
-_MAX_ANCHOR_GAP_SECONDS = 20.0
+# Up to here they were left out, but a book aligned from a transcript has such stretches every
+# few minutes (15% of Gardens of the Moon's sentences), and the reader then stands still for a
+# minute at a time, page turns included. A mark a sentence off is the smaller harm, so only
+# the stretches with no real anchor to speak of stay out.
+_MAX_ANCHOR_GAP_SECONDS = 300.0
 
 # What crengine treats as space. A no-break space is a character to it.
 _SPACE = " \t\r\n"
