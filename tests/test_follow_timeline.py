@@ -87,12 +87,20 @@ def test_sentences_come_with_their_times_ranges_and_lengths(book):
     assert second.length == len("Sentencenumber20isrighthere.")
 
 
-def test_sentences_the_map_only_guesses_at_are_left_out(book):
-    """Between 15 and 20 no word was aligned for 40 seconds of audio."""
-    points = [{"char": book.at(n), "ts": float(n)} for n in range(10, 16)]
-    points += [{"char": book.at(n), "ts": 35.0 + n} for n in range(20, 30)] + [{"char": len(book.text), "ts": 65.0}]
-    timeline = build_timeline(book.parser, book.path, _alignment(points, len(book.text)), "b")
-    assert [s.start for s in timeline.window(0, 100)] == [10, 11, 12, 13, 14, *range(55, 65)]
+def test_sentences_between_far_apart_anchors_are_kept_and_those_with_none_to_speak_of_left_out(book):
+    """Between 15 and 20 no word was aligned: for 40 seconds of audio, then for seven minutes.
+
+    Gardens of the Moon, aligned from a Whisper transcript, has a stretch like the first every few
+    minutes: 3,161 of its 21,204 sentences. Left out, the reader stood still through each one."""
+    def timeline(silence):
+        points = [{"char": book.at(n), "ts": float(n)} for n in range(10, 16)]
+        points += [{"char": book.at(n), "ts": silence - 5.0 + n} for n in range(20, 30)]
+        points.append({"char": len(book.text), "ts": silence + 25.0})
+        return build_timeline(book.parser, book.path, _alignment(points, len(book.text)), "b")
+
+    starts = [s.start for s in timeline(40.0).window(0, 100)]
+    assert len(starts) == 20 and starts == sorted(starts) and starts[:5] == [10, 11, 12, 13, 14]
+    assert [s.start for s in timeline(420.0).window(0, 1000)] == [10, 11, 12, 13, 14, *range(435, 445)]
 
 
 def test_a_map_made_for_another_epub_gives_no_timeline(book):
