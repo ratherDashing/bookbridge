@@ -12,7 +12,7 @@ the chapter several times per call, which a rolling window of sentences cannot a
 import logging
 import re
 from bisect import bisect_left, bisect_right
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import accumulate, chain, dropwhile, groupby
 from pathlib import Path
 from typing import TYPE_CHECKING, Dict, List, Optional, Tuple, Union
@@ -128,6 +128,41 @@ def chapter_ranges(spine_index: int, content: bytes, item_text: str,
     return ranges
 
 
+# Speech that is cut off ends in a dash and the closing quote, with no full stop for the
+# sentence splitter to see. Its sentence numbers are stored, so the finer cut is made here.
+_CUT_OFF = re.compile(r"(?:[—–]|--)[’']?[”\"]\s+(?=[“\"‘'(\[]*[A-Z])")
+# A closing quote that a space keeps apart from the end of its own sentence: ".’ ”".
+_LATE_QUOTE = re.compile(r"[”’]+(?=\s)")
+_SENTENCE_END = re.compile(r"[.!?…][’'”\"]*\s*$")
+
+
+def finer_clips(clips: List[SentenceClip], text: str, time_for_char) -> List[SentenceClip]:
+    """One spine item's clips, cut where the reader sees a sentence end and the splitter does not.
+
+    ``time_for_char`` gives the audio second of an offset into ``text``, or None.
+    """
+    finer: List[SentenceClip] = []
+    for clip in clips:
+        start, ts_start = clip.char_start, clip.ts_start
+        late = _LATE_QUOTE.match(text, start, clip.char_end)
+        before = finer[-1] if finer else None
+        if (late and before and before.char_end <= start and not text[before.char_end:start].strip()
+                and _SENTENCE_END.search(text, before.char_start, start)):
+            # The quote belongs to the sentence before it.
+            finer[-1] = replace(before, char_end=late.end())
+            rest = text[late.end():clip.char_end]
+            start = clip.char_end - len(rest.lstrip())
+        for cut in _CUT_OFF.finditer(text, start, clip.char_end):
+            ts = time_for_char(cut.end())
+            if ts is None or not ts_start < ts < clip.ts_end:
+                continue
+            finer.append(replace(clip, char_start=start, char_end=cut.end(), ts_start=ts_start, ts_end=ts))
+            start, ts_start = cut.end(), ts
+        if start < clip.char_end:
+            finer.append(replace(clip, char_start=start, ts_start=ts_start))
+    return finer
+
+
 def _visible(char: str) -> bool:
     return not char.isspace() and char != INLINE_TEXT_JOINER
 
@@ -158,6 +193,11 @@ class FollowTimeline:
         first = max(bisect_right(self._starts, begin) - 1, 0)
         return [s for s in self._sentences[first:bisect_left(self._starts, end)] if s.end > begin]
 
+    def in_fragment(self, index: int) -> List[FollowSentence]:
+        """The sentences of one of KOReader's DocFragments (a spine item, counted from 1)."""
+        prefix = f"/body/DocFragment[{index}]/"
+        return [s for s in self._sentences if s.pos0.startswith(prefix)]
+
 
 def build_timeline(parser: "EbookParser", epub: Union[str, Path], alignment_service: "AlignmentService",
                    abs_id: str) -> Optional[FollowTimeline]:
@@ -186,6 +226,7 @@ def build_timeline(parser: "EbookParser", epub: Union[str, Path], alignment_serv
         clips = by_item.get(item["spine_index"])
         if not clips:
             continue
+        clips = finer_clips(clips, text, lambda char: alignment_service.get_time_for_char(abs_id, char))
         spans = [(clip.char_start - item["start"], clip.char_end - item["start"]) for clip in clips]
         ranges = chapter_ranges(item["spine_index"], item["content"], text[item["start"]:item["end"]], spans)
         if ranges is None:
