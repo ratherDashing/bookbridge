@@ -78,6 +78,9 @@ class _Follow:
         self._skip_until: Dict[str, float] = {}
         self._marks: Dict[str, Optional[float]] = {}
         self._player_checked: Dict[str, float] = {}
+        # What each source held at the last look, and what it holds that no player put there.
+        self._seen: Dict[str, tuple] = {}
+        self._not_the_player: Dict[str, tuple] = {}
         # The speed each player ran at the last time this book was followed.
         self.known_rates: Dict[str, float] = {}
         self.use(bundle)
@@ -132,6 +135,13 @@ class _Follow:
                 self._skip_until[name] = now + _IDLE_LOOK_SECONDS
                 continue
             ours = self._is_our_write(name, items[name], current)
+            key = (float(position), sampled_at)
+            if key == self._not_the_player.get(name) or self._is_ebook_write(name, key):
+                # Our write of the ebook's place into the same Audiobookshelf record: the audio
+                # stands where the player left it, with a new time on it. That is not a pause.
+                self._not_the_player[name] = key
+                continue
+            self._seen[name] = key
             tracker = self.trackers.get(name)
             if (not ours and now >= self._player_checked.get(name, 0.0)
                     and (tracker is None or tracker.state != PLAYING and tracker.is_news(float(position), sampled_at))):
@@ -196,6 +206,14 @@ class _Follow:
     def _item_id(name: str, client, book: "Book") -> object:
         """The service's own id for the audio ``book`` plays from."""
         return client._audio_item_id(book) if name == "ABS" else client.resolve_bookorbit_book_id(book)
+
+    def _is_ebook_write(self, name: str, key: tuple) -> bool:
+        """Whether the same position only got a new time because a sync cycle saved the ebook's place."""
+        seen = self._seen.get(name)
+        if name != "ABS" or seen is None or key[0] != seen[0] or key[1] is None or key == seen:
+            return False
+        recent = get_recent_write("ABS_Ebook", self.book.abs_id, 120, user_id=self.user_id)
+        return bool(recent) and -15.0 < key[1] - recent["ts"] < 2.0
 
     def _is_our_write(self, name: str, item_id: object, current: dict) -> bool:
         """Whether the service only holds what a sync cycle just put there."""
